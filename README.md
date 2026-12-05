@@ -23,20 +23,22 @@
 
 > npm 自身也在升级范围内：只有 registry 上真有新版才升（否则 `update -g npm` 每次都会把 npm 重装一遍）。npm 12 起默认禁止拉远程包，脚本按主版本自动补 `--allow-remote=all`；`brew upgrade node` 会把 npm 换回 node 自带版本，第二天凌晨脚本再把它升回最新。脚本内部 PATH 前置了 `/opt/homebrew/bin`，避免用到 nvm 里更旧的 node。
 
-## 技能更新（独立一步）
+## 技能也一起检查（流水线的一步）
 
-`bin/skills-update.sh`，由 Hermes cron 每天 **03:40** 跑（与 03:30 的软件更新分开）。四类技能分别处理：
+`bin/skills_update.py`，由 03:30 那轮 `brew-autoupdate.sh` 直接调用，不是单独的定时任务。四类技能分别处理：
 
 | 类别 | 位置 | 做法 | 什么时候告警 |
 |---|---|---|---|
-| builtin | `~/.hermes/hermes-agent/skills` | 只跑 `hermes update --check`，**不自动升级 Hermes 本体** | 提示有新版本 |
+| builtin | Hermes 自带（随本体） | 只跑 `hermes update --check`，**不自动升级 Hermes 本体** | 提示有新版本 |
 | hub | skills.sh / GitHub / ClawHub | `hermes skills check` → 有更新才 `hermes skills update` | 更新失败 |
-| vendor | 厂商 CLI 自带（如抖音） | `douyin-open-cli self update`（二进制+Skill 一起换） | 更新失败 |
-| local | `~/.hermes/skills` | 扫 `**/SKILL.md` 与基线 `~/.config/mac-auto-update/skills-baseline.txt` 比对 | 技能消失 / 不可读 / 扫不到 |
+| vendor | 厂商 CLI 自带（如抖音） | `douyin-open-cli self update` | 更新失败 |
+| local | `~/.hermes/skills` | 扫 `**/SKILL.md` 与基线比对 | 技能消失 / 不可读 / 扫不到 |
 
-基线第一次自动生成；新装技能只写日志，不打扰。脚本无输出时 cron 不发消息。
+基线 `~/.config/mac-auto-update/skills-baseline.txt` 首次自动生成；新装技能只写日志，不打扰。脚本无输出时整轮保持静默。
 
-> 坑：**不要用 `hermes skills list` 的输出做比对**——它是格式化表格，长名字会被截断成 `xxx…`，两次宽度不同就会误报整批新增/消失。用 find 找 SKILL.md 按相对路径比对才稳。
+用 Python 写（不是 shell）：同一份逻辑换到 Windows 上，只要把路径和命令名换成 `hermes.exe` 那一套，其余不动。
+
+> 坑：**不要用 `hermes skills list` 的输出做比对**——它是格式化表格，长名字会被截断成 `xxx…`，两次宽度不同就会误报整批新增/消失。用 find/rglob 找 SKILL.md 按相对路径比对才稳。
 
 ## GUI 白名单
 

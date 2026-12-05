@@ -90,6 +90,13 @@ NPM_BEFORE=$("$NPM" ls -g --depth=0 2>/dev/null)
     echo "$PIP_OUT"
     PIP_SUMMARY=$(echo "$PIP_OUT" | grep -E "^⚠️" | head -3)  # 只在失败时提示；升级明细只进日志
 
+    echo "--- 技能更新 / 完整性检查"
+    SKILL_OUT=$("$PY" "$DIR/skills_update.py" 2>>"$LOG")
+    if [ -n "$SKILL_OUT" ]; then
+      echo "$SKILL_OUT" | tee -a "$LOG"
+      SKILL_SUMMARY="$SKILL_OUT"
+    fi
+
     echo "--- GUI 应用（白名单）"
     CASK_DONE=""
     for entry in $CASKS_KILLABLE; do
@@ -146,6 +153,11 @@ fi
 if [ -n "$PIP_SUMMARY" ]; then
   OUT="$OUT
 $PIP_SUMMARY"
+fi
+
+if [ -n "$SKILL_SUMMARY" ]; then
+  OUT="$OUT
+$SKILL_SUMMARY"
 fi
 
 FAILED_CASKS=$(grep -E "^cask .* rc=[1-9]" "$LOG" 2>/dev/null | sed -E 's/^cask ([^ ]+) rc=.*/\1/' | tr '\n' ' ')
