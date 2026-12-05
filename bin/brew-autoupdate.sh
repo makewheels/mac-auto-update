@@ -120,6 +120,54 @@ NPM_BEFORE=$("$NPM" ls -g --depth=0 2>/dev/null)
     done
   fi
 
+  # ---- Skills：hub 技能、厂商 CLI 自带技能、本地技能完整性 ----
+  SKILL_BASE="$HOME/.config/mac-auto-update/skills-baseline.txt"
+  if command -v hermes >/dev/null 2>&1; then
+    HUB_CHECK=$(hermes skills check 2>&1 | tr '\n' ' ')
+    case "$HUB_CHECK" in
+      *"No hub-installed"*) echo "skills: 没有 hub 技能，跳过" ;;
+      *)
+        echo "skills: hub 有更新，开始升级"
+        if hermes skills update 2>&1 | tail -5; then
+          echo "skills hub rc=0"
+        else
+          echo "skills hub rc=$?"
+        fi
+        ;;
+    esac
+
+    # 本地技能名单：直接看文件系统（hermes skills list 会把长名字截断，不能用来比对）
+    SKILL_ROOT="$HOME/.hermes/skills"
+    CURRENT=$(find "$SKILL_ROOT" -mindepth 2 -maxdepth 4 -name SKILL.md -type f 2>/dev/null \
+      | sed "s|^$SKILL_ROOT/||; s|/SKILL.md$||" | sort)
+    UNREADABLE=$(find "$SKILL_ROOT" -mindepth 2 -maxdepth 4 -name SKILL.md -type f ! -readable 2>/dev/null \
+      | sed "s|^$SKILL_ROOT/||" | tr '\n' ' ')
+    [ -n "$UNREADABLE" ] && echo "SKILL-unreadable: $UNREADABLE"
+    if [ -n "$CURRENT" ]; then
+      mkdir -p "$(dirname "$SKILL_BASE")"
+      if [ -f "$SKILL_BASE" ]; then
+        GONE=$(comm -23 "$SKILL_BASE" <(printf '%s\n' "$CURRENT") | tr '\n' ' ')
+        ADDED=$(comm -13 "$SKILL_BASE" <(printf '%s\n' "$CURRENT") | tr '\n' ' ')
+        [ -n "$ADDED" ] && echo "SKILL-added: $ADDED"
+        [ -n "$GONE" ] && echo "SKILL-missing: $GONE"
+      fi
+      printf '%s\n' "$CURRENT" > "$SKILL_BASE"
+    else
+      echo "SKILL-list-failed: $SKILL_ROOT 下没有读到任何 SKILL.md"
+    fi
+  else
+    echo "SKILL-list-failed: hermes 命令不可用"
+  fi
+
+  # 厂商 CLI 自带的技能（抖音 CLI 二进制和 Skill 一起升级）
+  if command -v douyin-open-cli >/dev/null 2>&1; then
+    if douyin-open-cli self update 2>&1 | tail -3; then
+      echo "skill-cli douyin rc=0"
+    else
+      echo "skill-cli douyin rc=$?"
+    fi
+  fi
+
   echo "--- outdated after:"
   "$BREW" outdated --formula
   echo "=== done $(date '+%F %T')"
@@ -146,6 +194,17 @@ fi
 if [ -n "$PIP_SUMMARY" ]; then
   OUT="$OUT
 $PIP_SUMMARY"
+fi
+
+SKILL_MISSING=$(grep -E "^SKILL-missing:" "$LOG" 2>/dev/null | tail -1)
+if [ -n "$SKILL_MISSING" ]; then
+  OUT="$OUT
+⚠️ 技能消失：${SKILL_MISSING#SKILL-missing: }"
+fi
+SKILL_BROKEN=$(grep -E "^SKILL-list-failed:|^SKILL-unreadable:|^skill-cli douyin rc=[1-9]|^skills hub rc=[1-9]" "$LOG" 2>/dev/null | tail -2 | tr '\n' ' ')
+if [ -n "$SKILL_BROKEN" ]; then
+  OUT="$OUT
+⚠️ 技能读取/更新失败：$SKILL_BROKEN"
 fi
 
 FAILED_CASKS=$(grep -E "^cask .* rc=[1-9]" "$LOG" 2>/dev/null | sed -E 's/^cask ([^ ]+) rc=.*/\1/' | tr '\n' ' ')

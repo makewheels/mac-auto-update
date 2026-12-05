@@ -23,6 +23,18 @@
 
 > npm 自身也在升级范围内：只有 registry 上真有新版才升（否则 `update -g npm` 每次都会把 npm 重装一遍）。npm 12 起默认禁止拉远程包，脚本按主版本自动补 `--allow-remote=all`；`brew upgrade node` 会把 npm 换回 node 自带版本，第二天凌晨脚本再把它升回最新。脚本内部 PATH 前置了 `/opt/homebrew/bin`，避免用到 nvm 里更旧的 node。
 
+## 技能也一起检查
+
+每晚 03:30 那轮除了软件，还做三件事（都在 `bin/brew-autoupdate.sh` 里）：
+
+| 做什么 | 怎么做 | 失败/异常时 |
+|---|---|---|
+| hub 安装的技能 | `hermes skills check` → 有更新才 `hermes skills update` | 发告警 |
+| 厂商 CLI 自带技能 | `douyin-open-cli self update`（二进制 + Skill 一起升） | 发告警 |
+| 本地技能完整性 | 扫 `~/.hermes/skills/**/SKILL.md`，与基线 `~/.config/mac-auto-update/skills-baseline.txt` 比对 | 有技能消失或读不到时发告警 |
+
+基线文件第一次运行自动生成；新装技能只会被记为「新增」写进日志，不打扰你。删除技能后第二天会收到「⚠️ 技能消失：xxx」。
+
 ## GUI 白名单
 
 脚本顶部三组配置，改这三行就能加应用：
