@@ -5,8 +5,9 @@
 #      corepack 不升（跟 brew 的 node 走）；npm 12+ 需 --allow-remote=all 才能拉自己的包
 #   3) pip 包（只升同大版本；跨大版本只报告，等人工确认）
 #   4) GUI 应用（白名单，升级前先退出；微信 / DeepSeek Harness 在跑就跳过）
+#   5) Hermes 本体：用 `hermes update` 自更新（git 安装，不走 brew；brew 的 formula 落后一版）
 #
-# 绝不自动更新：Clash Party（网络命脉）、Hermes 本体
+# 绝不自动更新：Clash Party（网络命脉）
 # 日志：~/Library/Logs/brew-autoupdate/  保留 3 天
 # 输出：只有「有升级」或「有失败」时才打印（Hermes cron 用它决定是否通知）
 # 用法：brew-autoupdate.sh [--dry-run]
@@ -97,6 +98,31 @@ NPM_BEFORE=$("$NPM" ls -g --depth=0 2>/dev/null)
       SKILL_SUMMARY="$SKILL_OUT"
     fi
 
+    echo "--- Hermes 本体自更新（git 安装；不重启网关，重启放到最后）"
+    HERMES_BIN=$(command -v hermes 2>/dev/null || echo "$HOME/.local/bin/hermes")
+    H_HOUR=$(date +%H)
+    if [ "$H_HOUR" -lt 3 ] || [ "$H_HOUR" -gt 6 ]; then
+      # 补跑（Mac 睡过头）会在白天触发，此时升级+重启会打断正在用的会话，跳过等第二天
+      echo "SKIP-hermes: 当前 ${H_HOUR} 点不在凌晨窗口（03-06），跳过"
+    else
+    H_BEFORE=$("$HERMES_BIN" --version 2>/dev/null | head -1)
+    H_CHECK=$("$PY" "$BOUNDED" "$HERMES_BIN" update --check 2>&1)
+    echo "$H_CHECK"
+    if printf '%s' "$H_CHECK" | grep -qiE "release available|update available"; then
+      H_UPD_OUT=$("$PY" "$BOUNDED" "$HERMES_BIN" update --yes --no-gateway-restart 2>&1)
+      H_UPD_RC=$?
+      echo "$H_UPD_OUT" | tail -15
+      H_AFTER=$("$HERMES_BIN" --version 2>/dev/null | head -1)
+      if [ -n "$H_AFTER" ] && [ "$H_BEFORE" != "$H_AFTER" ]; then
+        echo "HERMES_UPGRADED: ${H_BEFORE} -> ${H_AFTER}"
+      else
+        echo "HERMES_UPDATE_FAILED: rc=$H_UPD_RC 版本未变（${H_BEFORE}）"
+      fi
+    else
+      echo "SKIP-hermes: 已是最新（${H_BEFORE}）"
+    fi
+    fi
+
     echo "--- GUI 应用（白名单）"
     CASK_DONE=""
     for entry in $CASKS_KILLABLE; do
@@ -164,6 +190,22 @@ FAILED_CASKS=$(grep -E "^cask .* rc=[1-9]" "$LOG" 2>/dev/null | sed -E 's/^cask 
 if [ -n "$FAILED_CASKS" ]; then
   OUT="$OUT
 ⚠️ GUI 升级失败：$FAILED_CASKS"
+fi
+
+# Hermes 自更新：成功要让人知道（因为会重启网关），失败必报
+HERMES_UP=$(grep -m1 '^HERMES_UPGRADED:' "$LOG" 2>/dev/null | sed 's/^HERMES_UPGRADED: //')
+if [ -n "$HERMES_UP" ]; then
+  OUT="${OUT}${OUT:+
+}🔄 Hermes 已自更新：${HERMES_UP}"
+  if [ "${NO_RESTART:-0}" != "1" ]; then
+    # 先让通知发出去再重启：重启会结束本脚本所在进程，不能同步做。
+    # 用 hermes 自己的 gateway restart（会走正常 drain 流程），dashboard 下次登录时随 launchd 起新代码。
+    ( sleep 20; "$HERMES_BIN" gateway restart >/dev/null 2>&1 ) &
+  fi
+fi
+if grep -q '^HERMES_UPDATE_FAILED' "$LOG" 2>/dev/null; then
+  OUT="${OUT}${OUT:+
+}⚠️ Hermes 自更新失败，版本没变（见日志）"
 fi
 
 if [ -n "$OUT" ]; then
