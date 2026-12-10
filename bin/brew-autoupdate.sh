@@ -101,9 +101,16 @@ NPM_BEFORE=$("$NPM" ls -g --depth=0 2>/dev/null)
     echo "--- Hermes 本体自更新（git 安装；不重启网关，重启放到最后）"
     HERMES_BIN=$(command -v hermes 2>/dev/null || echo "$HOME/.local/bin/hermes")
     H_HOUR=$(date +%H)
+    # 「有任务在执行」判断：最近 15 分钟有对话、有未完成的子 agent、有别的定时任务在跑，都算忙。
+    # 忙就今天不升，第二天再说——升级要重启网关，正在跑的东西会被打断。
+    H_RECENT=$(sqlite3 "$HOME/.hermes/state.db" "select count(*) from messages where timestamp > strftime('%s','now')-900;" 2>/dev/null || echo 0)
+    H_DELEG=$(sqlite3 "$HOME/.hermes/state.db" "select count(*) from async_delegations where state not in ('completed','failed','cancelled');" 2>/dev/null || echo 0)
+    H_CRON=$(sqlite3 "$HOME/.hermes/cron/executions.db" "select count(*) from executions where status in ('claimed','running') and job_id <> '${HERMES_UPDATE_JOB_ID:-410d6c13d174}';" 2>/dev/null || echo 0)
     if [ "$H_HOUR" -lt 3 ] || [ "$H_HOUR" -gt 6 ]; then
       # 补跑（Mac 睡过头）会在白天触发，此时升级+重启会打断正在用的会话，跳过等第二天
       echo "SKIP-hermes: 当前 ${H_HOUR} 点不在凌晨窗口（03-06），跳过"
+    elif [ "${H_RECENT:-0}" -gt 0 ] || [ "${H_DELEG:-0}" -gt 0 ] || [ "${H_CRON:-0}" -gt 0 ]; then
+      echo "SKIP-hermes: 有任务在执行（15 分钟内消息 ${H_RECENT:-0} / 未完成子任务 ${H_DELEG:-0} / 其它定时任务 ${H_CRON:-0}），今天跳过"
     else
     H_BEFORE=$("$HERMES_BIN" --version 2>/dev/null | head -1)
     H_CHECK=$("$PY" "$BOUNDED" "$HERMES_BIN" update --check 2>&1)
