@@ -39,6 +39,26 @@ DRY=0
 BEFORE=$("$BREW" outdated --formula 2>/dev/null)
 NPM_BEFORE=$("$NPM" ls -g --depth=0 2>/dev/null)
 
+# 把 Hermes 网关重启交给 launchd，而不是在本脚本里延迟后台执行。
+# 本脚本是 gateway 的 cron 子进程：直接 `hermes gateway restart` 会被
+# “有 live cron job” 的保护拒绝（输出还在 /dev/null 里，静默失败）；
+# 自己 fork 的后台子进程又可能随 job 结束被一起收走。launchd 作业不在
+# gateway 进程树里，30 秒后跑（让本轮飞书通知先发出去）即可。
+schedule_hermes_gateway_restart() {
+  _why="$1"
+  _hlog="$HOME/Library/Logs/brew-autoupdate/hermes-gateway-restart.log"
+  _label="com.mint.hermes-gateway-restart.$(date +%s)"
+  _bin="${HERMES_BIN:-$HOME/.local/bin/hermes}"
+  if launchctl submit -l "$_label" -- /bin/sh -c \
+      "sleep 30; '$_bin' gateway restart --yes >>'$_hlog' 2>&1; launchctl remove '$_label'" \
+      >/dev/null 2>&1; then
+    echo "→ Hermes 网关将由 launchd 在 30 秒后重启（${_why}；日志 ${_hlog}）"
+  else
+    echo "⚠ launchctl submit 失败，退回到后台子进程重启"
+    nohup /bin/sh -c "sleep 30; '$_bin' gateway restart --yes >>'$_hlog' 2>&1" >/dev/null 2>&1 &
+  fi
+}
+
 {
   echo "=== start $(date '+%F %T')"
   echo "--- brew update"
@@ -98,7 +118,7 @@ NPM_BEFORE=$("$NPM" ls -g --depth=0 2>/dev/null)
       SKILL_SUMMARY="$SKILL_OUT"
     fi
 
-    echo "--- Hermes 本体自更新（git 安装；不重启网关，重启放到最后）"
+    echo "--- Hermes 本体自更新（git 安装；拉代码不重启网关，重启在结束前交给 launchd）"
     HERMES_BIN=$(command -v hermes 2>/dev/null || echo "$HOME/.local/bin/hermes")
     H_HOUR=$(date +%H)
     # 「有任务在执行」判断：最近 15 分钟有对话、有未完成的子 agent、有别的定时任务在跑，都算忙。
@@ -127,6 +147,13 @@ NPM_BEFORE=$("$NPM" ls -g --depth=0 2>/dev/null)
       fi
     else
       echo "SKIP-hermes: 已是最新（${H_BEFORE}）"
+    fi
+    # 网关进程是否仍在跑更新前的代码：更新成功但重启没落地时，第二天只补重启，
+    # 不必等下一次发版（gateway_state.json 的 code_sha 是网关启动时写下的）。
+    H_HEAD=$(git -C "$HOME/.hermes/hermes-agent" rev-parse HEAD 2>/dev/null)
+    H_GW_SHA=$(/usr/bin/python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("code_sha") or "")' "$HOME/.hermes/gateway_state.json" 2>/dev/null)
+    if [ -n "$H_HEAD" ] && [ -n "$H_GW_SHA" ] && [ "$H_HEAD" != "$H_GW_SHA" ]; then
+      echo "HERMES_RESTART_NEEDED: 网关仍是 ${H_GW_SHA:0:12}，checkout 是 ${H_HEAD:0:12}"
     fi
     fi
 
@@ -201,14 +228,16 @@ fi
 
 # Hermes 自更新：成功要让人知道（因为会重启网关），失败必报
 HERMES_UP=$(grep -m1 '^HERMES_UPGRADED:' "$LOG" 2>/dev/null | sed 's/^HERMES_UPGRADED: //')
+HERMES_RESTART=$(grep -m1 '^HERMES_RESTART_NEEDED:' "$LOG" 2>/dev/null | sed 's/^HERMES_RESTART_NEEDED: //')
 if [ -n "$HERMES_UP" ]; then
   OUT="${OUT}${OUT:+
 }🔄 Hermes 已自更新：${HERMES_UP}"
-  if [ "${NO_RESTART:-0}" != "1" ]; then
-    # 先让通知发出去再重启：重启会结束本脚本所在进程，不能同步做。
-    # 用 hermes 自己的 gateway restart（会走正常 drain 流程），dashboard 下次登录时随 launchd 起新代码。
-    ( sleep 20; "$HERMES_BIN" gateway restart >/dev/null 2>&1 ) &
-  fi
+elif [ -n "$HERMES_RESTART" ]; then
+  OUT="${OUT}${OUT:+
+}🔁 Hermes 代码已是最新，但网关还在跑旧版：${HERMES_RESTART}"
+fi
+if { [ -n "$HERMES_UP" ] || [ -n "$HERMES_RESTART" ]; } && [ "${NO_RESTART:-0}" != "1" ]; then
+  schedule_hermes_gateway_restart "${HERMES_UP:-$HERMES_RESTART}"
 fi
 if grep -q '^HERMES_UPDATE_FAILED' "$LOG" 2>/dev/null; then
   OUT="${OUT}${OUT:+
